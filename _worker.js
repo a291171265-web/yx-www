@@ -244,7 +244,7 @@ async function fetchAndParseNewIPs(piu) {
 }
 
 // 生成VLESS链接
-function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false, customPath = '/', echConfig = null) {
+function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false, customPath = '/', echConfig = null, customPort = null, transportType = 'ws', xhttpMode = 'auto') {
     const CF_HTTP_PORTS = [80, 8080, 8880, 2052, 2082, 2086, 2095];
     const CF_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
     const defaultHttpsPorts = [443];
@@ -252,6 +252,8 @@ function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false
     const links = [];
     const wsPath = customPath || '/';
     const proto = 'vless';
+    const isXhttp = transportType === 'xhttp';
+    const typeLabel = isXhttp ? 'XHTTP' : 'WS';
 
     list.forEach(item => {
         let nodeNameBase = item.isp ? item.isp.replace(/\s/g, '_') : (item.name || item.domain || item.ip);
@@ -262,7 +264,14 @@ function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false
         
         let portsToGenerate = [];
         
-        if (item.port) {
+        if (customPort) {
+            const port = customPort;
+            if (CF_HTTP_PORTS.includes(port)) {
+                if (!disableNonTLS) portsToGenerate.push({ port: port, tls: false });
+            } else {
+                portsToGenerate.push({ port: port, tls: true });
+            }
+        } else if (item.port) {
             const port = item.port;
             if (CF_HTTPS_PORTS.includes(port)) {
                 portsToGenerate.push({ port: port, tls: true });
@@ -282,30 +291,36 @@ function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false
 
         portsToGenerate.forEach(({ port, tls }) => {
             if (tls) {
-                const wsNodeName = `${nodeNameBase}-${port}-WS-TLS`;
+                const wsNodeName = `${nodeNameBase}-${port}-${typeLabel}-TLS`;
                 const wsParams = new URLSearchParams({ 
                     encryption: 'none', 
                     security: 'tls', 
                     sni: workerDomain, 
                     fp: 'chrome', 
-                    type: 'ws', 
+                    type: isXhttp ? 'xhttp' : 'ws', 
                     host: workerDomain, 
                     path: wsPath
                 });
+                if (isXhttp) {
+                    wsParams.set('mode', xhttpMode || 'auto');
+                }
                 if (echConfig) {
                     wsParams.set('alpn', 'h3,h2,http/1.1');
                     wsParams.set('ech', echConfig);
                 }
                 links.push(`${proto}://${user}@${safeIP}:${port}?${wsParams.toString()}#${encodeURIComponent(wsNodeName)}`);
             } else {
-                const wsNodeName = `${nodeNameBase}-${port}-WS`;
+                const wsNodeName = `${nodeNameBase}-${port}-${typeLabel}`;
                 const wsParams = new URLSearchParams({
                     encryption: 'none',
                     security: 'none',
-                    type: 'ws',
+                    type: isXhttp ? 'xhttp' : 'ws',
                     host: workerDomain,
                     path: wsPath
                 });
+                if (isXhttp) {
+                    wsParams.set('mode', xhttpMode || 'auto');
+                }
                 links.push(`${proto}://${user}@${safeIP}:${port}?${wsParams.toString()}#${encodeURIComponent(wsNodeName)}`);
             }
         });
@@ -455,29 +470,32 @@ function generateVMessLinksFromSource(list, user, workerDomain, disableNonTLS = 
 }
 
 // 从GitHub IP生成链接（VLESS）
-function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', echConfig = null) {
+function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', echConfig = null, customPort = null, transportType = 'ws', xhttpMode = 'auto') {
     const CF_HTTP_PORTS = [80, 8080, 8880, 2052, 2082, 2086, 2095];
     const CF_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
     const links = [];
     const wsPath = customPath || '/';
     const proto = 'vless';
+    const isXhttp = transportType === 'xhttp';
+    const typeParam = isXhttp ? `type=xhttp&mode=${encodeURIComponent(xhttpMode || 'auto')}` : 'type=ws';
+    const typeLabel = isXhttp ? 'XHTTP' : 'WS';
     const echSuffix = echConfig ? `&alpn=h3%2Ch2%2Chttp%2F1.1&ech=${encodeURIComponent(echConfig)}` : '';
     
     list.forEach(item => {
         const nodeName = item.name.replace(/\s/g, '_');
-        const port = item.port;
+        const port = customPort || item.port;
         
         if (CF_HTTPS_PORTS.includes(port)) {
-            const wsNodeName = `${nodeName}-${port}-WS-TLS`;
-            const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&type=ws&host=${workerDomain}&path=${wsPath}${echSuffix}#${encodeURIComponent(wsNodeName)}`;
+            const wsNodeName = `${nodeName}-${port}-${typeLabel}-TLS`;
+            const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&${typeParam}&host=${workerDomain}&path=${encodeURIComponent(wsPath)}${echSuffix}#${encodeURIComponent(wsNodeName)}`;
             links.push(link);
         } else if (CF_HTTP_PORTS.includes(port)) {
-            const wsNodeName = `${nodeName}-${port}-WS`;
-            const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=none&type=ws&host=${workerDomain}&path=${wsPath}#${encodeURIComponent(wsNodeName)}`;
+            const wsNodeName = `${nodeName}-${port}-${typeLabel}`;
+            const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=none&${typeParam}&host=${workerDomain}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(wsNodeName)}`;
             links.push(link);
         } else {
-            const wsNodeName = `${nodeName}-${port}-WS-TLS`;
-            const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&type=ws&host=${workerDomain}&path=${wsPath}${echSuffix}#${encodeURIComponent(wsNodeName)}`;
+            const wsNodeName = `${nodeName}-${port}-${typeLabel}-TLS`;
+            const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&${typeParam}&host=${workerDomain}&path=${encodeURIComponent(wsPath)}${echSuffix}#${encodeURIComponent(wsNodeName)}`;
             links.push(link);
         }
     });
@@ -485,11 +503,19 @@ function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', ech
 }
 
 // 生成订阅内容
-async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig = null) {
+async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig = null, transportType = 'ws', xhttpMode = 'auto') {
     const url = new URL(request.url);
     const finalLinks = [];
     const workerDomain = url.hostname;  // workerDomain始终是请求的hostname
-    const nodeDomain = customDomain || url.hostname;  // 用户输入的域名用于生成节点时的host/sni
+    // 自动拆分 "域名:端口"（例如 api5.ucyx.eu.cc:8443 -> nodeDomain=api5.ucyx.eu.cc, customPort=8443）
+    let rawDomain = (customDomain || url.hostname).trim();
+    let customPort = null;
+    const domainPortMatch = rawDomain.match(/^([^:]+):(\d+)$/);
+    if (domainPortMatch) {
+        rawDomain = domainPortMatch[1];
+        customPort = parseInt(domainPortMatch[2], 10);
+    }
+    const nodeDomain = rawDomain;  // 纯域名用于生成节点时的host/sni
     const target = url.searchParams.get('target') || 'base64';
     const wsPath = customPath || '/';
 
@@ -499,7 +525,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
         const useVL = hasProtocol ? evEnabled : true;  // 如果没有选择任何协议，默认使用VLESS
         
         if (useVL) {
-            finalLinks.push(...generateLinksFromSource(list, user, nodeDomain, disableNonTLS, wsPath, echConfig));
+            finalLinks.push(...generateLinksFromSource(list, user, nodeDomain, disableNonTLS, wsPath, echConfig, customPort, transportType, xhttpMode));
         }
         if (etEnabled) {
             finalLinks.push(...await generateTrojanLinksFromSource(list, user, nodeDomain, disableNonTLS, wsPath, echConfig));
@@ -563,7 +589,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                         const useVL = hasProtocol ? evEnabled : true;
                         
                         if (useVL) {
-                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig));
+                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, customPort, transportType, xhttpMode));
                         }
                     }
                 }
@@ -612,7 +638,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                         const useVL = hasProtocol ? evEnabled : true;
                         
                         if (useVL) {
-                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig));
+                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, customPort, transportType, xhttpMode));
                         }
                     }
                 }
@@ -624,7 +650,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                     const useVL = hasProtocol ? evEnabled : true;
                     
                     if (useVL) {
-                        finalLinks.push(...generateLinksFromNewIPs(newIPList, user, nodeDomain, wsPath, echConfig));
+                        finalLinks.push(...generateLinksFromNewIPs(newIPList, user, nodeDomain, wsPath, echConfig, customPort, transportType, xhttpMode));
                     }
                 }
             }
@@ -1210,9 +1236,18 @@ function generateHomePage(scuValue) {
             </div>
             
             <div class="form-group">
-                <label>WebSocket路径（可选）</label>
+                <label>传输方式（VLESS）</label>
+                <select id="transportType" style="width: 100%; padding: 14px 16px; border: none; border-radius: 12px; background: #f5f5f7; font-size: 16px; color: #1d1d1f; outline: none;">
+                    <option value="ws">WebSocket (ws)</option>
+                    <option value="xhttp">XHTTP (xhttp / auto)</option>
+                </select>
+                <small style="display: block; margin-top: 6px; color: #86868b; font-size: 13px;">支持在域名栏直接填 域名:端口（如 api5.ucyx.eu.cc:8443），会自动拆分端口与SNI/Host</small>
+            </div>
+            
+            <div class="form-group">
+                <label>路径（WebSocket / XHTTP，可选）</label>
                 <input type="text" id="customPath" placeholder="留空则使用默认路径 /" value="/">
-                <small style="display: block; margin-top: 6px; color: #86868b; font-size: 13px;">自定义WebSocket路径，例如：/v2ray 或 /</small>
+                <small style="display: block; margin-top: 6px; color: #86868b; font-size: 13px;">自定义路径，例如：/xhttp-direct 或 /</small>
             </div>
             
             <div class="list-item" onclick="toggleSwitch('switchDomain')">
@@ -1478,9 +1513,13 @@ function generateHomePage(scuValue) {
                 if (domainVal) subscriptionUrl += \`&customECHDomain=\${encodeURIComponent(domainVal)}\`;
             }
             
-            // 添加自定义路径
+            // 添加自定义路径与传输方式
             if (customPath && customPath !== '/') {
                 subscriptionUrl += \`&path=\${encodeURIComponent(customPath)}\`;
+            }
+            const transportType = document.getElementById('transportType') ? document.getElementById('transportType').value : 'ws';
+            if (transportType === 'xhttp') {
+                subscriptionUrl += '&type=xhttp&mode=auto';
             }
             
             let finalUrl = subscriptionUrl;
@@ -1676,10 +1715,12 @@ export default {
             const customECHDomainParam = url.searchParams.get('customECHDomain') || customECHDomain;
             const echConfig = echEnabled ? `${customECHDomainParam}+${customDNSParam}` : null;
 
-            // 自定义路径
+            // 自定义路径与传输方式
             const customPath = url.searchParams.get('path') || '/';
+            const transportType = url.searchParams.get('type') || 'ws';
+            const xhttpMode = url.searchParams.get('mode') || 'auto';
 
-            return await handleSubscriptionRequest(request, uuid, domain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig);
+            return await handleSubscriptionRequest(request, uuid, domain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig, transportType, xhttpMode);
         }
         
         return new Response('Not Found', { status: 404 });
