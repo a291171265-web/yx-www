@@ -557,69 +557,19 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
         }
     }
 
-    // GitHub优选 / 优选API
+    // 自定义优选IP / GitHub优选
     if (egi) {
         try {
-            // 检查是否是优选API URL（以https://开头）
-            if (piu && piu.toLowerCase().startsWith('https://')) {
-                // 从优选API获取IP列表
-                const 优选API的IP = await 请求优选API([piu]);
+            const piuTrimmed = (piu || '').trim();
+            const isSingleUrl = /^https?:\/\/\S+$/i.test(piuTrimmed) && !piuTrimmed.includes(',') && !piuTrimmed.includes('\n');
+            // 1. 单行 URL：兼容默认地址或远程优选列表 URL
+            if (isSingleUrl) {
+                const 优选API的IP = await 请求优选API([piuTrimmed]);
+                let IP列表 = [];
                 if (优选API的IP && 优选API的IP.length > 0) {
-                    // 解析IP字符串格式：IP:端口#备注
-                    const IP列表 = 优选API的IP.map(原始地址 => {
-                        // 统一正则: 匹配 域名/IPv4/IPv6地址 + 可选端口 + 可选备注
+                    IP列表 = 优选API的IP.map(原始地址 => {
                         const regex = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
                         const match = 原始地址.match(regex);
-
-                        if (match) {
-                            const 节点地址 = match[1].replace(/[\[\]]/g, ''); // 移除IPv6的方括号
-                            const 节点端口 = match[2] || 443;
-                            const 节点备注 = match[3] || 节点地址;
-                            return {
-                                ip: 节点地址,
-                                port: parseInt(节点端口),
-                                name: 节点备注
-                            };
-                        }
-                        return null;
-                    }).filter(item => item !== null);
-                    
-                    if (IP列表.length > 0) {
-                        const hasProtocol = evEnabled || etEnabled || vmEnabled;
-                        const useVL = hasProtocol ? evEnabled : true;
-                        
-                        if (useVL) {
-                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, customPort, transportType, xhttpMode));
-                        }
-                    }
-                }
-            } else if (piu && piu.includes('\n')) {
-                // 支持多行文本，包含混合格式（优选API URL + IP列表）
-                const 完整优选列表 = await 整理成数组(piu);
-                const 优选API = [], 优选IP = [], 其他节点 = [];
-                
-                for (const 元素 of 完整优选列表) {
-                    if (元素.toLowerCase().startsWith('https://')) {
-                        优选API.push(元素);
-                    } else if (元素.toLowerCase().includes('://')) {
-                        其他节点.push(元素);
-                    } else {
-                        优选IP.push(元素);
-                    }
-                }
-                
-                // 从优选API获取IP
-                if (优选API.length > 0) {
-                    const 优选API的IP = await 请求优选API(优选API);
-                    优选IP.push(...优选API的IP);
-                }
-                
-                // 解析所有IP并生成节点
-                if (优选IP.length > 0) {
-                    const IP列表 = 优选IP.map(原始地址 => {
-                        const regex = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
-                        const match = 原始地址.match(regex);
-
                         if (match) {
                             const 节点地址 = match[1].replace(/[\[\]]/g, '');
                             const 节点端口 = match[2] || 443;
@@ -632,25 +582,53 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                         }
                         return null;
                     }).filter(item => item !== null);
-                    
+                } else {
+                    IP列表 = await fetchAndParseNewIPs(piuTrimmed);
+                }
+                if (IP列表.length > 0) {
+                    const hasProtocol = evEnabled || etEnabled || vmEnabled;
+                    const useVL = hasProtocol ? evEnabled : true;
+                    if (useVL) {
+                        finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, customPort, transportType, xhttpMode));
+                    }
+                }
+            } else if (piuTrimmed) {
+                // 2. 直接填写的优选 IP / 域名列表（支持单行、多行或逗号分隔，也兼容混入 URL）
+                const 完整优选列表 = await 整理成数组(piuTrimmed);
+                const 优选API = [], 优选IP = [];
+                for (const 元素 of 完整优选列表) {
+                    if (/^https?:\/\//i.test(元素)) {
+                        优选API.push(元素);
+                    } else if (!元素.includes('://')) {
+                        优选IP.push(元素);
+                    }
+                }
+                if (优选API.length > 0) {
+                    const 优选API的IP = await 请求优选API(优选API);
+                    优选IP.push(...优选API的IP);
+                }
+                if (优选IP.length > 0) {
+                    const IP列表 = 优选IP.map(原始地址 => {
+                        const regex = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
+                        const match = 原始地址.match(regex);
+                        if (match) {
+                            const 节点地址 = match[1].replace(/[\[\]]/g, '');
+                            const 节点端口 = match[2] || 443;
+                            const 节点备注 = match[3] || 节点地址;
+                            return {
+                                ip: 节点地址,
+                                port: parseInt(节点端口),
+                                name: 节点备注
+                            };
+                        }
+                        return null;
+                    }).filter(item => item !== null);
                     if (IP列表.length > 0) {
                         const hasProtocol = evEnabled || etEnabled || vmEnabled;
                         const useVL = hasProtocol ? evEnabled : true;
-                        
                         if (useVL) {
                             finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, customPort, transportType, xhttpMode));
                         }
-                    }
-                }
-            } else {
-                // 原有的GitHub优选逻辑（单URL）
-                const newIPList = await fetchAndParseNewIPs(piu);
-                if (newIPList.length > 0) {
-                    const hasProtocol = evEnabled || etEnabled || vmEnabled;
-                    const useVL = hasProtocol ? evEnabled : true;
-                    
-                    if (useVL) {
-                        finalLinks.push(...generateLinksFromNewIPs(newIPList, user, nodeDomain, wsPath, echConfig, customPort, transportType, xhttpMode));
                     }
                 }
             }
@@ -1266,15 +1244,15 @@ function generateHomePage(scuValue) {
             
             <div class="list-item" onclick="toggleSwitch('switchGitHub')">
                 <div>
-                    <div class="list-item-label">启用GitHub优选</div>
+                    <div class="list-item-label">启用自定义优选IP</div>
                 </div>
                 <div class="switch active" id="switchGitHub"></div>
             </div>
             
             <div class="form-group" id="githubUrlGroup" style="margin-top: 12px;">
-                <label>GitHub优选URL（可选）</label>
-                <input type="text" id="githubUrl" placeholder="留空则使用默认地址" style="font-size: 15px;">
-                <small style="display: block; margin-top: 6px; color: #86868b; font-size: 13px;">自定义优选IP列表来源URL，留空则使用默认地址</small>
+                <label>自定义优选IP列表（可选）</label>
+                <textarea id="githubUrl" rows="5" placeholder="每行一个，支持以下格式：&#10;172.64.229.143:443#NRT-82ms&#10;172.64.229.3&#10;留空则使用默认列表" style="width: 100%; padding: 12px 14px; border: 1px solid #d2d2d7; border-radius: 10px; font-size: 14px; font-family: monospace; resize: vertical; box-sizing: border-box; background: #fff;"></textarea>
+                <small style="display: block; margin-top: 6px; color: #86868b; font-size: 13px;">直接填写优选 IP（支持 IP、IP:端口、IP:端口#备注，每行一个或逗号分隔），留空则使用默认地址</small>
             </div>
             
             <div class="form-group" style="margin-top: 24px;">
